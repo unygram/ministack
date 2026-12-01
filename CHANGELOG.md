@@ -9,6 +9,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **RDS Data API time parameters** — single and batch statements now reject minute-only strings with a `TIME` hint, matching the `DatabaseErrorException` observed on Aurora PostgreSQL. Use `HH:MM:SS` with optional milliseconds.
+- **RDS Data API PostgreSQL parameter types** — single and batch statements now bind strings as text, integers as bigint and floating-point values as double precision. String parameters honor the six Data API type hints. PostgreSQL can now reproduce the `(text, bigint, text)` function lookup failure observed on Aurora when a caller omitted a timestamp hint or cast.
 - **RDS Data API — PostgreSQL binary results** — `bytea` values returned by psycopg2 as `memoryview` were serialized as memory-object strings. Binary buffers now return base64 `blobValue` fields, including empty values, so SDK clients can read encrypted keys and other binary records. Covered by response and disposable PostgreSQL regressions; the wire shape follows AWS documentation, not a live AWS observation.
 - **RDS Data API — SQL lock waits no longer freeze the server** — database operations run off the HTTP event loop without consuming the shared bounded worker pool, so a blocked query cannot prevent another request from committing or rolling back its lock holder. Overlapping operations on one transaction are rejected while its connection is busy; cancellation and reset retain safe connection ownership, and failed completion closes the connection. Covered by deterministic concurrency tests and disposable PostgreSQL row-lock regressions; busy-transaction errors follow AWS documentation, not a live AWS observation.
 
