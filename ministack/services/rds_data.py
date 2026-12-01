@@ -591,9 +591,15 @@ _TIME_PARAMETER = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0
 
 def _validate_time_parameters(parameter_sets):
     # PostgreSQL accepts HH:MM but the Data API parses hinted times before executing SQL.
-    for parameters in parameter_sets:
-        for param in parameters:
-            value = param.get("value", {}).get("stringValue")
+    if parameter_sets is not None and not isinstance(parameter_sets, list):
+        return _error("BadRequestException", "Invalid SQL parameter sets")
+    for parameters in parameter_sets or []:
+        if parameters is not None and not isinstance(parameters, list):
+            return _error("BadRequestException", "Invalid SQL parameters")
+        for param in parameters or []:
+            if not isinstance(param, dict) or not isinstance(param.get("value"), dict):
+                return _error("BadRequestException", "Invalid SQL parameter")
+            value = param["value"].get("stringValue")
             if param.get("typeHint") == "TIME" and isinstance(value, str) and not _TIME_PARAMETER.fullmatch(value):
                 reason = "premature end of input" if re.fullmatch(r"[0-9]{2}:[0-9]{2}", value) else "invalid time"
                 return _error("DatabaseErrorException", f"Parse Error for Time: {reason}")

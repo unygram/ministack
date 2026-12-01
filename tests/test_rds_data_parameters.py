@@ -19,6 +19,7 @@ def test_time_hint_requires_seconds_for_single_and_batch_statements(rds_data_pos
     with rds_data_postgres.cursor() as cursor:
         cursor.execute("CREATE TABLE opening_hours (opens_at time)")
     sql = "INSERT INTO opening_hours VALUES (:t)"
+
     def hinted(value):
         return [{"name": "t", "value": {"stringValue": value}, "typeHint": "TIME"}]
 
@@ -48,6 +49,17 @@ def test_time_hint_requires_seconds_for_single_and_batch_statements(rds_data_pos
     with rds_data_postgres.cursor() as cursor:
         cursor.execute("SELECT opens_at::text FROM opening_hours ORDER BY opens_at")
         assert cursor.fetchall() == [("08:00:00",), ("17:00:00.123",)]
+
+
+@pytest.mark.data_plane
+def test_time_validation_allows_omitted_bindings_and_typed_null(rds_data_postgres):
+    status, result = execute("SELECT 1", None)
+    assert status == 200, result
+    status, result = execute("SELECT :t::time", [{"name": "t", "typeHint": "TIME", "value": {"isNull": True}}])
+    assert status == 200, result
+    assert result["records"] == [[{"isNull": True}]]
+    status, _, body = rds_data._batch_execute_statement({**DATABASE, "sql": "SELECT 1", "parameterSets": None})
+    assert status == 200, body
 
 
 @pytest.mark.data_plane
