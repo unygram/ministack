@@ -586,6 +586,17 @@ def _column_metadata(description, engine):
 # token. Greedy \w+ consumes the whole name in one match, so ":1" and ":10"
 # are distinct tokens rather than one being a substring shadow of the other.
 _RE_NAMED_PARAM = re.compile(r"(?<!:):(\w+)")
+_TIME_PARAMETER = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,3})?")
+
+
+def _validate_time_parameters(parameter_sets):
+    # PostgreSQL accepts HH:MM but the Data API parses hinted times before executing SQL.
+    for parameters in parameter_sets:
+        for param in parameters:
+            value = param.get("value", {}).get("stringValue")
+            if param.get("typeHint") == "TIME" and isinstance(value, str) and not _TIME_PARAMETER.fullmatch(value):
+                reason = "premature end of input" if re.fullmatch(r"[0-9]{2}:[0-9]{2}", value) else "invalid time"
+                return _error("DatabaseErrorException", f"Parse Error for Time: {reason}")
 
 
 _POSTGRES_HINT_TYPES = {
@@ -710,6 +721,9 @@ def _execute_statement(data):
     secret_user, password, secret_error = _require_secret_credentials(secret_arn)
     if secret_error:
         return secret_error
+    time_error = _validate_time_parameters([parameters])
+    if time_error:
+        return time_error
 
     conn = None
     txn = None
@@ -916,6 +930,9 @@ def _batch_execute_statement(data):
     secret_user, password, secret_error = _require_secret_credentials(secret_arn)
     if secret_error:
         return secret_error
+    time_error = _validate_time_parameters(parameter_sets)
+    if time_error:
+        return time_error
 
     own_conn = False
     conn = None

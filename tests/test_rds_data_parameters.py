@@ -15,6 +15,42 @@ def execute(sql, parameters):
 
 
 @pytest.mark.data_plane
+def test_time_hint_requires_seconds_for_single_and_batch_statements(rds_data_postgres):
+    with rds_data_postgres.cursor() as cursor:
+        cursor.execute("CREATE TABLE opening_hours (opens_at time)")
+    sql = "INSERT INTO opening_hours VALUES (:t)"
+    def hinted(value):
+        return [{"name": "t", "value": {"stringValue": value}, "typeHint": "TIME"}]
+
+    status, error = execute(sql, hinted("08:00"))
+    assert status == 400
+    assert error["__type"] == "DatabaseErrorException"
+    assert error["message"] == "Parse Error for Time: premature end of input"
+
+    status, _, body = rds_data._batch_execute_statement({
+        **DATABASE, "sql": sql, "parameterSets": [hinted("08:00:00"), hinted("17:00")],
+    })
+    assert status == 400
+    assert json.loads(body)["__type"] == "DatabaseErrorException"
+    with rds_data_postgres.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM opening_hours")
+        assert cursor.fetchone() == (0,)
+
+    status, result = execute(sql, hinted("08:00:00"))
+    assert status == 200, result
+    status, _, body = rds_data._batch_execute_statement({
+        **DATABASE, "sql": sql, "parameterSets": [hinted("17:00:00.123")],
+    })
+    assert status == 200, body
+    status, result = execute("SELECT :t", [{"name": "t", "value": {"stringValue": "08:00"}}])
+    assert status == 200
+    assert result["records"] == [[{"stringValue": "08:00"}]]
+    with rds_data_postgres.cursor() as cursor:
+        cursor.execute("SELECT opens_at::text FROM opening_hours ORDER BY opens_at")
+        assert cursor.fetchall() == [("08:00:00",), ("17:00:00.123",)]
+
+
+@pytest.mark.data_plane
 def test_postgres_function_resolution_uses_data_api_types(rds_data_postgres):
     with rds_data_postgres.cursor() as cursor:
         cursor.execute(
