@@ -588,7 +588,27 @@ def _column_metadata(description, engine):
 _RE_NAMED_PARAM = re.compile(r"(?<!:):(\w+)")
 
 
-def _substitute_named_params(sql, param_names):
+_POSTGRES_HINT_TYPES = {
+    "DATE": "date", "DECIMAL": "numeric", "JSON": "json",
+    "TIME": "time", "TIMESTAMP": "timestamp", "UUID": "uuid",
+}
+
+
+def _postgres_parameter_type(param):
+    # psycopg2 renders strings and numbers as literals, which PostgreSQL would
+    # otherwise type from the SQL context or the magnitude of the number.
+    value = param.get("value", {})
+    if "stringValue" in value:
+        return _POSTGRES_HINT_TYPES.get(param.get("typeHint"), "text")
+    if "longValue" in value:
+        return "bigint"
+    if "doubleValue" in value:
+        return "double precision"
+    # psycopg2 already adapts bool and bytes as boolean and bytea.
+    return None
+
+
+def _substitute_named_params(sql, parameters, engine):
     """Rewrite :name placeholders to DB-API %(name)s in a single pass.
 
     AWS treats each :name as a distinct token, so a naive substring replace of
@@ -597,15 +617,19 @@ def _substitute_named_params(sql, param_names):
     cast intact, and passes through any ":word" that is not a supplied parameter
     (so it reaches the engine unchanged instead of becoming a bad placeholder).
     """
-    if not param_names:
+    if not parameters:
         return sql
-    names = set(param_names)
-
-    def _repl(match):
-        name = match.group(1)
-        return f"%({name})s" if name in names else match.group(0)
-
-    return _RE_NAMED_PARAM.sub(_repl, sql)
+    placeholders = {}
+    for param in parameters:
+        name = param.get("name")
+        if name:
+            placeholder = f"%({name})s"
+            if engine in ("postgres", "aurora-postgresql"):
+                pg_type = _postgres_parameter_type(param)
+                if pg_type:
+                    placeholder = f"CAST({placeholder} AS {pg_type})"
+            placeholders[name] = placeholder
+    return _RE_NAMED_PARAM.sub(lambda m: placeholders.get(m[1], m[0]), sql)
 
 
 def _convert_parameters(parameters):
@@ -710,7 +734,7 @@ def _execute_statement(data):
     try:
         # Convert parameters inside the lease's cleanup boundary as well.
         params = _convert_parameters(parameters)
-        exec_sql = _substitute_named_params(sql, params)
+        exec_sql = _substitute_named_params(sql, parameters, engine)
         if conn is None:
             conn = _connect(instance, engine, database, password,
                             username=secret_user)
@@ -915,12 +939,9 @@ def _batch_execute_statement(data):
             cursor.execute(sql)
             update_results.append({"generatedFields": _generated_fields(cursor, engine)})
         else:
-            # Convert :name placeholders to %(name)s for DB-API
-            sample = _convert_parameters(parameter_sets[0])
-            exec_sql = _substitute_named_params(sql, sample)
-
             for param_set in parameter_sets:
                 params = _convert_parameters(param_set)
+                exec_sql = _substitute_named_params(sql, param_set, engine)
                 cursor.execute(exec_sql, params or None)
                 update_results.append({"generatedFields": _generated_fields(cursor, engine)})
 

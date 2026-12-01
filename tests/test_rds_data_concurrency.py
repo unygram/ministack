@@ -9,9 +9,7 @@ deterministic; the data-plane test exercises actual PostgreSQL row locks.
 import asyncio
 import json
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -341,65 +339,9 @@ def test_offloaded_requests_preserve_account_and_region(driver, monkeypatch):
     assert sorted(observed) == [("111111111111", "us-east-1"), ("222222222222", "eu-west-1")]
 
 
-@pytest.fixture
-def postgres_driver(monkeypatch):
-    """Own a disposable PostgreSQL container, independent of any developer DB."""
-    docker = pytest.importorskip("docker")
-    psycopg2 = pytest.importorskip("psycopg2")
-    try:
-        client = docker.from_env(timeout=5)
-        client.ping()
-    except docker.errors.DockerException:
-        pytest.skip("Docker is required for the PostgreSQL contention regression")
-    container = None
-    monitor = None
-    try:
-        container = client.containers.run(
-            "postgres:16-alpine", detach=True,
-            environment={"POSTGRES_USER": "test", "POSTGRES_PASSWORD": "synthetic-test-password"},
-            ports={"5432/tcp": ("127.0.0.1", None)},
-            command=["postgres", "-c", "statement_timeout=5000", "-c", "lock_timeout=4000"],
-        )
-        container.reload()
-        if Path("/.dockerenv").exists():
-            host = container.attrs["NetworkSettings"]["Networks"]["bridge"]["IPAddress"]
-            port = 5432
-        else:
-            host = "127.0.0.1"
-            port = int(container.attrs["NetworkSettings"]["Ports"]["5432/tcp"][0]["HostPort"])
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                monitor = psycopg2.connect(
-                    host=host, port=port, user="test", password="synthetic-test-password",
-                    dbname="test", connect_timeout=2,
-                )
-                break
-            except psycopg2.OperationalError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.1)
-        monitor.autocommit = True
-        monkeypatch.setattr(rds_data, "_transactions", {})
-        monkeypatch.setattr(rds_data, "_resolve_target", lambda _: (
-            {"Endpoint": {"Address": host, "Port": port}, "_docker_container_id": container.id},
-            "aurora-postgresql", {"HttpEndpointEnabled": True},
-        ))
-        monkeypatch.setattr(rds_data, "_require_secret_credentials",
-                            lambda _: ("test", "synthetic-test-password", None))
-        yield monitor
-    finally:
-        rds_data.reset()
-        if monitor is not None:
-            monitor.close()
-        if container is not None:
-            container.remove(force=True, v=True)
-        client.close()
-
-
 @pytest.mark.data_plane
 @pytest.mark.parametrize("finish", ["/CommitTransaction", "/RollbackTransaction"])
-def test_postgres_row_lock_releases_through_another_data_api_request(postgres_driver, finish):
+def test_postgres_row_lock_releases_through_another_data_api_request(rds_data_postgres, finish):
     """Actual psycopg2 calls reproduce the check-in drawer's lock dependency."""
     async def scenario():
         assert (await request("/Execute", sql="CREATE TABLE contention (id int PRIMARY KEY, value int)"))[0] == 200
@@ -411,7 +353,7 @@ def test_postgres_row_lock_releases_through_another_data_api_request(postgres_dr
                                               sql="UPDATE contention SET value = value + 1 WHERE id = 1"))
 
         def waiting_for_lock():
-            with postgres_driver.cursor() as cursor:
+            with rds_data_postgres.cursor() as cursor:
                 cursor.execute("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock')")
                 return cursor.fetchone()[0]
 

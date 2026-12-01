@@ -520,11 +520,10 @@ def test_substitute_named_params_distinct_numeric_tokens():
     matching keeps them distinct regardless of supply order."""
     from ministack.services.rds_data import _substitute_named_params
 
-    params = {"1": "ONE", "10": "TEN"}
-    assert _substitute_named_params("SELECT :1 AS one, :10 AS ten", params) == \
+    params = [{"name": "1", "value": {"stringValue": "ONE"}}, {"name": "10", "value": {"stringValue": "TEN"}}]
+    assert _substitute_named_params("SELECT :1 AS one, :10 AS ten", params, "aurora-mysql") == \
         "SELECT %(1)s AS one, %(10)s AS ten"
-    # Order of the names in the dict must not change the result.
-    assert _substitute_named_params("SELECT :10 AS ten, :1 AS one", {"10": "TEN", "1": "ONE"}) == \
+    assert _substitute_named_params("SELECT :10 AS ten, :1 AS one", params[::-1], "aurora-mysql") == \
         "SELECT %(10)s AS ten, %(1)s AS one"
 
 
@@ -533,13 +532,15 @@ def test_substitute_named_params_preserves_cast_and_unknowns():
     passes through unchanged instead of becoming a bad placeholder."""
     from ministack.services.rds_data import _substitute_named_params
 
-    assert _substitute_named_params("SELECT :val::jsonb", {"val": "{}"}) == "SELECT %(val)s::jsonb"
-    assert _substitute_named_params("SELECT :foo", {"bar": 1}) == "SELECT :foo"
-    assert _substitute_named_params("SELECT 1", {}) == "SELECT 1"
+    value = [{"name": "val", "value": {"stringValue": "{}"}}]
+    assert _substitute_named_params("SELECT :val::jsonb", value, "postgres") == "SELECT CAST(%(val)s AS text)::jsonb"
+    assert _substitute_named_params("SELECT :foo", value, "postgres") == "SELECT :foo"
+    assert _substitute_named_params("SELECT 1", [], "postgres") == "SELECT 1"
     # A longer unrelated :token must not be partially eaten by a shorter param
     # name. Substring replace of ":id" would corrupt ":identity"; token matching
     # leaves it whole because it is not a supplied parameter.
-    assert _substitute_named_params("SELECT :id, :identity", {"id": 1}) == "SELECT %(id)s, :identity"
+    params = [{"name": "id", "value": {"longValue": 1}}]
+    assert _substitute_named_params("SELECT :id, :identity", params, "postgres") == "SELECT CAST(%(id)s AS bigint), :identity"
 
 
 # ── Stub mode tests ────────────────────────────────────────

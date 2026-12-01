@@ -14,6 +14,7 @@ import time
 import urllib.request
 import uuid
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote, urlparse
 
@@ -1072,6 +1073,64 @@ class FakeDockerDaemon:
 
     def live(self):
         return sorted(self.containers._by_name)
+
+
+@pytest.fixture
+def rds_data_postgres(monkeypatch):
+    """Own a disposable PostgreSQL container, independent of any developer DB."""
+    from ministack.services import rds_data
+
+    docker = pytest.importorskip("docker")
+    psycopg2 = pytest.importorskip("psycopg2")
+    try:
+        client = docker.from_env(timeout=5)
+        client.ping()
+    except docker.errors.DockerException:
+        pytest.skip("Docker is required for RDS Data API PostgreSQL tests")
+    container = None
+    monitor = None
+    try:
+        container = client.containers.run(
+            "postgres:16-alpine", detach=True,
+            environment={"POSTGRES_USER": "test", "POSTGRES_PASSWORD": "synthetic-test-password"},
+            ports={"5432/tcp": ("127.0.0.1", None)},
+            command=["postgres", "-c", "statement_timeout=5000", "-c", "lock_timeout=4000"],
+        )
+        container.reload()
+        if Path("/.dockerenv").exists():
+            host = container.attrs["NetworkSettings"]["Networks"]["bridge"]["IPAddress"]
+            port = 5432
+        else:
+            host = "127.0.0.1"
+            port = int(container.attrs["NetworkSettings"]["Ports"]["5432/tcp"][0]["HostPort"])
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                monitor = psycopg2.connect(
+                    host=host, port=port, user="test", password="synthetic-test-password",
+                    dbname="test", connect_timeout=2,
+                )
+                break
+            except psycopg2.OperationalError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+        monitor.autocommit = True
+        monkeypatch.setattr(rds_data, "_transactions", {})
+        monkeypatch.setattr(rds_data, "_resolve_target", lambda _: (
+            {"Endpoint": {"Address": host, "Port": port}, "_docker_container_id": container.id},
+            "aurora-postgresql", {"HttpEndpointEnabled": True},
+        ))
+        monkeypatch.setattr(rds_data, "_require_secret_credentials",
+                            lambda _: ("test", "synthetic-test-password", None))
+        yield monitor
+    finally:
+        rds_data.reset()
+        if monitor is not None:
+            monitor.close()
+        if container is not None:
+            container.remove(force=True, v=True)
+        client.close()
 
 
 @pytest.fixture
