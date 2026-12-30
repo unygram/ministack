@@ -96,6 +96,7 @@ _MINISTACK_HOST = os.environ.get("MINISTACK_HOST", "localhost")
 BASE_PORT = int(os.environ.get("RDS_BASE_PORT", "15432"))
 RDS_TMPFS_SIZE = os.environ.get("RDS_TMPFS_SIZE", "256m")
 RDS_PERSIST = os.environ.get("RDS_PERSIST", "0").lower() in ("1", "true", "yes")
+RDS_PUBLISH_PORTS = os.environ.get("RDS_PUBLISH_PORTS", "1").lower() in ("1", "true", "yes")
 DOCKER_NETWORK = os.environ.get("DOCKER_NETWORK", "")
 # When set, DescribeDBInstances returns {MINISTACK_HOST, host_port} — the
 # address that's actually reachable from outside the Docker network (remote
@@ -1151,6 +1152,15 @@ def _run_rds_container(docker_client, engine, container_kwargs, tls_names=(), tl
     client using sslmode=verify-full with our CA connects. Plaintext clients
     keep working, as they do on AWS without rds.force_ssl.
     """
+    if not RDS_PUBLISH_PORTS:
+        network = container_kwargs.get("network")
+        if RDS_PUBLIC_ENDPOINT or not network or network in ("host", "none"):
+            raise ValueError("RDS_PUBLISH_PORTS=0 requires a Docker network and a private endpoint")
+        # Both fresh launches and restores pass here. Keep the caller's
+        # candidate binding intact for the shared port allocator.
+        container_kwargs = container_kwargs.copy()
+        container_kwargs.pop("ports", None)
+
     if engine in ("postgres", "aurora-postgresql") or _is_mysql_engine(engine):
         # IAM database authentication calls back to a host-run MiniStack.
         container_kwargs.setdefault("extra_hosts", {}).setdefault(

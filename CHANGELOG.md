@@ -7,6 +7,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **RDS** — set `RDS_PUBLISH_PORTS=0` to run database containers on a shared Docker network without publishing their ports on the host.
+
 ### Fixed
 
 - **RDS Data API time parameters** — single and batch statements now reject minute-only strings with a `TIME` hint, matching the `DatabaseErrorException` observed on Aurora PostgreSQL. Use `HH:MM:SS` with optional milliseconds.
