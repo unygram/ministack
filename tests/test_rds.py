@@ -17823,6 +17823,36 @@ class _FoundSelfLookup:
             return types.SimpleNamespace(attrs={"NetworkSettings": {"Networks": {"ms_net": {}}}})
 
 
+@pytest.mark.parametrize("publish", [True, False])
+def test_rds_port_publication(monkeypatch, publish):
+    from ministack.services import rds
+
+    monkeypatch.setattr(rds, "RDS_PUBLISH_PORTS", publish)
+    monkeypatch.setattr(rds, "RDS_PUBLIC_ENDPOINT", False)
+    docker = types.SimpleNamespace(containers=types.SimpleNamespace(run=lambda **kwargs: kwargs))
+    binding = {"5432/tcp": ("127.0.0.1", 15432)}
+    options = {"network": "compose_default", "ports": binding}
+    launched = rds._run_rds_container(docker, "aurora-postgresql", options)
+    assert launched["network"] == "compose_default"
+    if publish:
+        assert launched["ports"] == binding
+    else:
+        assert "ports" not in launched
+    assert options["ports"] == binding
+
+
+@pytest.mark.parametrize("network, public", [
+    (None, False), ("host", False), ("none", False), ("compose_default", True),
+])
+def test_rds_private_network_required_before_launch(monkeypatch, network, public):
+    from ministack.services import rds
+
+    monkeypatch.setattr(rds, "RDS_PUBLISH_PORTS", False)
+    monkeypatch.setattr(rds, "RDS_PUBLIC_ENDPOINT", public)
+    with pytest.raises(ValueError, match="RDS_PUBLISH_PORTS"):
+        rds._run_rds_container(None, "mysql", {"network": network})
+
+
 @pytest.mark.parametrize("docker_network, client, expected", [
     ("compose_default", _FailedSelfLookup(), "compose_default"),
     ("", _FoundSelfLookup(), "ms_net"),
